@@ -1,0 +1,25 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info/
+
+# Virtual environments
+.venv/
+.venv-win/
+
+# Local tool files
+.codex
+
+# Raw datasets and generated dataset exports
+dataset/
+dataset_test/
+nnc_dataset/
+dataset_3x32x32.npz
+training_metrics.csv
+
+# Training artifacts
+*.pth
+learning_curve.png
