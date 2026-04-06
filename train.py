@@ -28,8 +28,6 @@ class EpochMetric:
 
 
 class MiniAlexNet(nn.Module):
-    """MiniAlexNet for 3x32x32 input."""
-
     def __init__(self, num_classes: int) -> None:
         super().__init__()
         self.features = nn.Sequential(
@@ -71,7 +69,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--epochs", type=int, default=25)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--img-size", type=int, default=32, help="Teacher requirement: 32.")
+    parser.add_argument("--img-size", type=int, default=32)
     parser.add_argument("--frame-stride", type=int, default=5, help="Use one frame every N frames.")
     parser.add_argument("--max-frames-per-video", type=int, default=900)
     parser.add_argument("--val-ratio", type=float, default=0.2)
@@ -81,6 +79,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dataset-out", type=str, default="dataset_3x32x32.npz")
     parser.add_argument("--nnc-out-dir", type=str, default="nnc_dataset")
     parser.add_argument("--metrics-out", type=str, default="training_metrics.csv")
+    parser.add_argument("--confusion-out", type=str, default="confusion_matrix.png")
+    parser.add_argument("--confusion-csv-out", type=str, default="confusion_matrix.csv")
     parser.add_argument(
         "--no-open-curve",
         action="store_true",
@@ -115,7 +115,7 @@ def extract_frames(
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             resized = cv2.resize(rgb, (img_size, img_size), interpolation=cv2.INTER_AREA)
             norm = resized.astype(np.float32) / 255.0
-            chw = np.transpose(norm, (2, 0, 1))  # (3, 32, 32)
+            chw = np.transpose(norm, (2, 0, 1))
             frames.append(chw)
             if len(frames) >= max_frames_per_video:
                 break
@@ -161,7 +161,7 @@ def load_dataset(
         )
 
     print("Frame count per class:", class_frame_counts)
-    x = np.stack(x_data, axis=0).astype(np.float32)  # (N, 3, 32, 32)
+    x = np.stack(x_data, axis=0).astype(np.float32)
     y = np.array(y_data, dtype=np.int64)
     return x, y
 
@@ -275,6 +275,91 @@ def evaluate(
     avg_loss = total_loss / max(total, 1)
     accuracy = correct / max(total, 1)
     return avg_loss, accuracy
+
+
+@torch.no_grad()
+def compute_confusion_matrix(
+    model: nn.Module,
+    data_loader: DataLoader,
+    device: torch.device,
+    num_classes: int,
+) -> tuple[np.ndarray, float]:
+    model.eval()
+    matrix = np.zeros((num_classes, num_classes), dtype=np.int64)
+    total = 0
+    correct = 0
+
+    for x_batch, y_batch in data_loader:
+        x_batch = x_batch.to(device)
+        logits = model(x_batch)
+        pred = logits.argmax(dim=1).cpu().numpy()
+        truth = y_batch.numpy()
+
+        for t, p in zip(truth, pred, strict=False):
+            matrix[int(t), int(p)] += 1
+
+        total += truth.size
+        correct += int((pred == truth).sum())
+
+    acc = correct / max(total, 1)
+    return matrix, acc
+
+
+def save_confusion_matrix_csv(
+    matrix: np.ndarray,
+    class_names: list[str],
+    output_path: Path,
+) -> None:
+    with output_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["true/pred", *class_names])
+        for i, class_name in enumerate(class_names):
+            writer.writerow([class_name, *matrix[i].tolist()])
+
+
+def plot_confusion_matrix(
+    matrix: np.ndarray,
+    class_names: list[str],
+    output_path: Path,
+) -> None:
+    row_sum = matrix.sum(axis=1, keepdims=True)
+    normalized = np.divide(
+        matrix.astype(np.float32),
+        np.maximum(row_sum, 1),
+        out=np.zeros_like(matrix, dtype=np.float32),
+    )
+
+    fig, ax = plt.subplots(figsize=(8, 7), dpi=130)
+    im = ax.imshow(normalized, cmap="Blues", vmin=0.0, vmax=1.0)
+    cbar = fig.colorbar(im, ax=ax)
+    cbar.set_label("Row-normalized ratio", rotation=90)
+
+    ax.set_title("Confusion Matrix (Validation)")
+    ax.set_xlabel("Predicted label")
+    ax.set_ylabel("True label")
+    ax.set_xticks(np.arange(len(class_names)))
+    ax.set_yticks(np.arange(len(class_names)))
+    ax.set_xticklabels(class_names, rotation=20, ha="right")
+    ax.set_yticklabels(class_names)
+
+    for i in range(matrix.shape[0]):
+        for j in range(matrix.shape[1]):
+            ratio = normalized[i, j]
+            count = matrix[i, j]
+            text_color = "white" if ratio >= 0.5 else "black"
+            ax.text(
+                j,
+                i,
+                f"{count}\n{ratio:.2f}",
+                ha="center",
+                va="center",
+                color=text_color,
+                fontsize=9,
+            )
+
+    fig.tight_layout()
+    fig.savefig(output_path)
+    plt.close(fig)
 
 
 def train_model(
@@ -499,6 +584,16 @@ def main() -> None:
     export_nnc_dataset(x, y, train_idx, val_idx, Path(args.nnc_out_dir))
     metrics_path = Path(args.metrics_out)
     save_metrics_csv(history, metrics_path)
+    confusion_matrix, confusion_acc = compute_confusion_matrix(
+        model=model,
+        data_loader=val_loader,
+        device=device,
+        num_classes=len(CLASS_NAMES),
+    )
+    confusion_path = Path(args.confusion_out)
+    confusion_csv_path = Path(args.confusion_csv_out)
+    plot_confusion_matrix(confusion_matrix, CLASS_NAMES, confusion_path)
+    save_confusion_matrix_csv(confusion_matrix, CLASS_NAMES, confusion_csv_path)
 
     best_metric = max(history, key=lambda m: m.val_acc)
     final_val_accuracy = history[-1].val_acc
@@ -506,13 +601,17 @@ def main() -> None:
     print(f"Learning curve saved to: {curve_path}")
     if not args.no_open_curve:
         open_file(curve_path)
+        open_file(confusion_path)
     print(f"3x32x32 dataset saved to: {args.dataset_out}")
     print(f"Metrics csv saved to: {metrics_path}")
+    print(f"Confusion matrix image saved to: {confusion_path}")
+    print(f"Confusion matrix csv saved to: {confusion_csv_path}")
     print(f"Final validation accuracy: {final_val_accuracy:.4f} ({final_val_accuracy * 100:.2f}%)")
     print(
         f"Best validation accuracy: {best_metric.val_acc:.4f} ({best_metric.val_acc * 100:.2f}%) "
         f"at epoch {best_metric.epoch}"
     )
+    print(f"Validation accuracy from confusion matrix: {confusion_acc:.4f} ({confusion_acc * 100:.2f}%)")
     if best_metric.val_acc < 0.70:
         print("WARNING: best validation accuracy is below 70%. Collect more data and retrain.")
 

@@ -23,3 +23,5 @@ training_metrics.csv
 # Training artifacts
 *.pth
 learning_curve.png
+confusion_matrix.png
+confusion_matrix.csv
