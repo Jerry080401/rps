@@ -1,0 +1,13 @@
+[project]
+name = "pytorch"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "cvzone>=1.6.1",
+    "matplotlib>=3.9.0",
+    "numpy>=2.1.0",
+    "opencv-python>=4.13.0.92",
+    "torch>=2.7.0",
+]
