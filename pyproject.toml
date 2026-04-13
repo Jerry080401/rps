@@ -1,7 +1,7 @@
 [project]
 name = "pytorch"
 version = "0.1.0"
-description = "Add your description here"
+description = "Modular PyTorch workspace for image classification tasks"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -11,3 +11,10 @@ dependencies = [
     "opencv-python>=4.13.0.92",
     "torch>=2.7.0",
 ]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["core"]
