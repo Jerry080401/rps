@@ -15,9 +15,7 @@ from mediapipe.tasks.python import BaseOptions
 from mediapipe.tasks.python.vision import (
     HandLandmarker,
     HandLandmarkerOptions,
-    HandLandmarksConnections,
     RunningMode,
-    drawing_utils,
 )
 
 HAND_LANDMARKER_MODEL = WORKSPACE_DIR / "hand_landmarker.task"
@@ -56,20 +54,6 @@ def bbox_from_landmarks(
     x_min, x_max = int(min(xs)), int(max(xs))
     y_min, y_max = int(min(ys)), int(max(ys))
     return x_min, y_min, x_max - x_min, y_max - y_min
-
-
-def draw_hand_landmarks(frame: np.ndarray, landmarks: list) -> None:
-    h, w = frame.shape[:2]
-    connections = HandLandmarksConnections.HAND_CONNECTIONS
-    for conn in connections:
-        start = landmarks[conn.start]
-        end = landmarks[conn.end]
-        pt1 = (int(start.x * w), int(start.y * h))
-        pt2 = (int(end.x * w), int(end.y * h))
-        cv2.line(frame, pt1, pt2, (0, 255, 0), 2)
-    for lm in landmarks:
-        cx, cy = int(lm.x * w), int(lm.y * h)
-        cv2.circle(frame, (cx, cy), 4, (0, 0, 255), -1)
 
 
 def crop_hand_region(
@@ -177,7 +161,6 @@ def run_inference(cfg: InferConfig) -> None:
                 result = hands_detector.detect(mp_image)
                 if result.hand_landmarks:
                     landmarks = result.hand_landmarks[0]
-                    draw_hand_landmarks(frame, landmarks)
                     h_frame, w_frame = frame.shape[:2]
                     bbox = bbox_from_landmarks(landmarks, w_frame, h_frame)
                     roi_for_model, roi_rect = crop_hand_region(
