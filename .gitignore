@@ -12,16 +12,21 @@ wheels/
 
 # Local tool files
 .codex
+CLAUDE.md
 
-# Raw datasets and generated dataset exports
+# Workspace data and outputs
+workspaces/*/data/
+workspaces/*/data_test/
+workspaces/*/outputs/
+workspaces/*/checkpoints/
+
+# Legacy top-level artifacts
 dataset/
 dataset_test/
 nnc_dataset/
-dataset_3x32x32.npz
-training_metrics.csv
-
-# Training artifacts
+*.npz
 *.pth
 learning_curve.png
 confusion_matrix.png
 confusion_matrix.csv
+training_metrics.csv
