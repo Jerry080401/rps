@@ -14,6 +14,9 @@ wheels/
 .codex
 CLAUDE.md
 
+# MediaPipe model files
+*.task
+
 # Workspace data and outputs
 workspaces/*/data/
 workspaces/*/data_test/

@@ -1,10 +1,60 @@
 from pathlib import Path
 
 import cv2
+import mediapipe as mp
 import numpy as np
 
+from mediapipe.tasks.python import BaseOptions
+from mediapipe.tasks.python.vision import HandLandmarker, HandLandmarkerOptions, RunningMode
+
+from config import WORKSPACE_DIR
 
 DEFAULT_VIDEO_EXTS = (".mp4", ".avi", ".mov", ".mkv")
+HAND_LANDMARKER_MODEL = WORKSPACE_DIR / "hand_landmarker.task"
+
+
+def _create_hand_detector() -> HandLandmarker:
+    if not HAND_LANDMARKER_MODEL.exists():
+        raise FileNotFoundError(
+            f"Hand landmarker model not found: {HAND_LANDMARKER_MODEL}\n"
+            "Download from: https://storage.googleapis.com/mediapipe-models/"
+            "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
+        )
+    options = HandLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=str(HAND_LANDMARKER_MODEL)),
+        running_mode=RunningMode.IMAGE,
+        num_hands=1,
+        min_hand_detection_confidence=0.5,
+        min_tracking_confidence=0.5,
+    )
+    return HandLandmarker.create_from_options(options)
+
+
+def _crop_hand(frame_rgb: np.ndarray, detector: HandLandmarker, padding: float = 0.3) -> np.ndarray | None:
+    """Detect hand and return cropped RGB region, or None if no hand found."""
+    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
+    result = detector.detect(mp_image)
+    if not result.hand_landmarks:
+        return None
+
+    h, w = frame_rgb.shape[:2]
+    landmarks = result.hand_landmarks[0]
+    xs = [lm.x * w for lm in landmarks]
+    ys = [lm.y * h for lm in landmarks]
+    x_min, x_max = int(min(xs)), int(max(xs))
+    y_min, y_max = int(min(ys)), int(max(ys))
+    bw, bh = x_max - x_min, y_max - y_min
+    pad = int(max(bw, bh) * padding)
+
+    x1 = max(0, x_min - pad)
+    y1 = max(0, y_min - pad)
+    x2 = min(w, x_max + pad)
+    y2 = min(h, y_max + pad)
+
+    crop = frame_rgb[y1:y2, x1:x2]
+    if crop.size == 0:
+        return None
+    return crop
 
 
 def extract_frames(
@@ -12,6 +62,8 @@ def extract_frames(
     img_size: int,
     frame_stride: int,
     max_frames_per_video: int,
+    hand_detector: HandLandmarker | None = None,
+    hand_padding: float = 0.3,
 ) -> list[np.ndarray]:
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -19,6 +71,7 @@ def extract_frames(
 
     frames: list[np.ndarray] = []
     idx = 0
+    skipped = 0
     while True:
         ok, frame = cap.read()
         if not ok:
@@ -26,6 +79,15 @@ def extract_frames(
 
         if idx % frame_stride == 0:
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+            if hand_detector is not None:
+                crop = _crop_hand(rgb, hand_detector, hand_padding)
+                if crop is None:
+                    skipped += 1
+                    idx += 1
+                    continue
+                rgb = crop
+
             resized = cv2.resize(rgb, (img_size, img_size), interpolation=cv2.INTER_AREA)
             norm = resized.astype(np.float32) / 255.0
             chw = np.transpose(norm, (2, 0, 1))
@@ -35,6 +97,8 @@ def extract_frames(
         idx += 1
 
     cap.release()
+    if skipped > 0:
+        print(f"  [{Path(video_path).name}] skipped {skipped} frames (no hand detected)")
     return frames
 
 
@@ -45,8 +109,12 @@ def load_video_dataset(
     frame_stride: int = 5,
     max_frames_per_video: int = 900,
     video_exts: tuple[str, ...] = DEFAULT_VIDEO_EXTS,
+    hand_padding: float = 0.3,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int]]:
-    """Load video dataset, returns (x, y, groups, class_frame_counts)."""
+    """Load video dataset with MediaPipe hand cropping. Returns (x, y, groups, class_frame_counts)."""
+    detector = _create_hand_detector()
+    print("MediaPipe hand detector loaded — frames will be cropped to hand region.")
+
     x_data: list[np.ndarray] = []
     y_data: list[int] = []
     groups: list[str] = []
@@ -61,7 +129,10 @@ def load_video_dataset(
             for f in sorted(class_dir.iterdir()):
                 if f.suffix.lower() not in video_exts:
                     continue
-                frames = extract_frames(str(f), img_size, frame_stride, max_frames_per_video)
+                frames = extract_frames(
+                    str(f), img_size, frame_stride, max_frames_per_video,
+                    hand_detector=detector, hand_padding=hand_padding,
+                )
                 x_data.extend(frames)
                 y_data.extend([class_id] * len(frames))
                 groups.extend([f"{class_name}/{f.name}"] * len(frames))
@@ -70,6 +141,8 @@ def load_video_dataset(
         counts[class_name] = n_frames
         if n_frames == 0:
             missing.append(class_name)
+
+    detector.close()
 
     if not x_data:
         raise RuntimeError(f"No samples found in {data_dir}. Place videos in <class_name>/ folders.")

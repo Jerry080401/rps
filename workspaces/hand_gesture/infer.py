@@ -2,18 +2,25 @@ import argparse
 from pathlib import Path
 
 import cv2
+import mediapipe as mp
 import numpy as np
 import torch
 
 from core.training import resolve_device
 
-from config import InferConfig
+from config import WORKSPACE_DIR, InferConfig
 from models import build_model
 
-try:
-    from cvzone.HandTrackingModule import HandDetector
-except Exception:
-    HandDetector = None
+from mediapipe.tasks.python import BaseOptions
+from mediapipe.tasks.python.vision import (
+    HandLandmarker,
+    HandLandmarkerOptions,
+    HandLandmarksConnections,
+    RunningMode,
+    drawing_utils,
+)
+
+HAND_LANDMARKER_MODEL = WORKSPACE_DIR / "hand_landmarker.task"
 
 
 def preprocess(frame_bgr: np.ndarray, img_size: int, device: torch.device) -> torch.Tensor:
@@ -39,6 +46,30 @@ def predict_proba(
     probs = probs.clamp(min=1e-8)
     probs = probs / probs.sum()
     return probs.cpu().numpy()
+
+
+def bbox_from_landmarks(
+    landmarks: list, frame_w: int, frame_h: int,
+) -> tuple[int, int, int, int]:
+    xs = [lm.x * frame_w for lm in landmarks]
+    ys = [lm.y * frame_h for lm in landmarks]
+    x_min, x_max = int(min(xs)), int(max(xs))
+    y_min, y_max = int(min(ys)), int(max(ys))
+    return x_min, y_min, x_max - x_min, y_max - y_min
+
+
+def draw_hand_landmarks(frame: np.ndarray, landmarks: list) -> None:
+    h, w = frame.shape[:2]
+    connections = HandLandmarksConnections.HAND_CONNECTIONS
+    for conn in connections:
+        start = landmarks[conn.start]
+        end = landmarks[conn.end]
+        pt1 = (int(start.x * w), int(start.y * h))
+        pt2 = (int(end.x * w), int(end.y * h))
+        cv2.line(frame, pt1, pt2, (0, 255, 0), 2)
+    for lm in landmarks:
+        cx, cy = int(lm.x * w), int(lm.y * h)
+        cv2.circle(frame, (cx, cy), 4, (0, 0, 255), -1)
 
 
 def crop_hand_region(
@@ -92,13 +123,22 @@ def run_inference(cfg: InferConfig) -> None:
         raise RuntimeError("Cannot open camera. Please check webcam access.")
     camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
-    detector = None
-    if cfg.use_hand_detector and HandDetector is not None:
-        detector = HandDetector(
-            maxHands=1,
-            detectionCon=cfg.hand_detect_conf,
-            minTrackCon=cfg.hand_track_conf,
+    hands_detector = None
+    if cfg.use_hand_detector:
+        if not HAND_LANDMARKER_MODEL.exists():
+            raise FileNotFoundError(
+                f"Hand landmarker model not found: {HAND_LANDMARKER_MODEL}\n"
+                "Download from: https://storage.googleapis.com/mediapipe-models/"
+                "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
+            )
+        options = HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(HAND_LANDMARKER_MODEL)),
+            running_mode=RunningMode.IMAGE,
+            num_hands=1,
+            min_hand_detection_confidence=cfg.hand_detect_conf,
+            min_tracking_confidence=cfg.hand_track_conf,
         )
+        hands_detector = HandLandmarker.create_from_options(options)
 
     ema_probs: np.ndarray | None = None
     stable_idx: int | None = None
@@ -116,7 +156,7 @@ def run_inference(cfg: InferConfig) -> None:
     print(f"img_size: {img_size} | device: {device}")
     print(
         "hand detector:",
-        "enabled (ROI crop)" if detector is not None else "disabled (full-frame fallback)",
+        "mediapipe (ROI crop)" if hands_detector is not None else "disabled (full-frame fallback)",
     )
     print("Press q to quit.")
 
@@ -131,10 +171,15 @@ def run_inference(cfg: InferConfig) -> None:
             roi_rect = None
             hand_found = True
 
-            if detector is not None:
-                hands, _ = detector.findHands(frame, draw=False, flipType=False)
-                if hands:
-                    bbox = tuple(int(v) for v in hands[0]["bbox"])
+            if hands_detector is not None:
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                result = hands_detector.detect(mp_image)
+                if result.hand_landmarks:
+                    landmarks = result.hand_landmarks[0]
+                    draw_hand_landmarks(frame, landmarks)
+                    h_frame, w_frame = frame.shape[:2]
+                    bbox = bbox_from_landmarks(landmarks, w_frame, h_frame)
                     roi_for_model, roi_rect = crop_hand_region(
                         frame=frame,
                         bbox_xywh=bbox,
@@ -271,6 +316,8 @@ def run_inference(cfg: InferConfig) -> None:
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
     finally:
+        if hands_detector is not None:
+            hands_detector.close()
         camera.release()
         cv2.destroyAllWindows()
 
