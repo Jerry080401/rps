@@ -26,8 +26,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--mode", choices=["train", "test"], default="train",
                     help="train: save to data/, test: save to data_test/")
     p.add_argument("--data-dir", type=str, default=None, help="Override output directory")
-    p.add_argument("--keys", type=str, default="s,r,p,n")
-    p.add_argument("--labels", type=str, default="scissors,rock,paper,ng")
+    p.add_argument("--keys", type=str, default="n,o,t,h")
+    p.add_argument("--labels", type=str, default="nothing,one,two,three")
     p.add_argument("--camera-index", type=int, default=0)
     return p.parse_args()
 

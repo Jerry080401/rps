@@ -105,7 +105,7 @@ def extract_frames(
 def load_video_dataset(
     data_dir: Path,
     class_names: list[str],
-    img_size: int = 100,
+    img_size: int = 64,
     frame_stride: int = 5,
     max_frames_per_video: int = 900,
     video_exts: tuple[str, ...] = DEFAULT_VIDEO_EXTS,

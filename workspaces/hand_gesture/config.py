@@ -3,7 +3,7 @@ from pathlib import Path
 
 WORKSPACE_DIR = Path(__file__).resolve().parent
 
-DEFAULT_CLASS_NAMES = ["scissors", "rock", "paper", "ng"]
+DEFAULT_CLASS_NAMES = ["nothing", "one", "two", "three"]
 DEFAULT_VIDEO_EXTS = (".mp4", ".avi", ".mov", ".mkv")
 
 
@@ -12,7 +12,7 @@ class TrainConfig:
     data_dir: Path = field(default_factory=lambda: WORKSPACE_DIR / "data")
     class_names: list[str] = field(default_factory=lambda: list(DEFAULT_CLASS_NAMES))
     video_exts: tuple[str, ...] = DEFAULT_VIDEO_EXTS
-    img_size: int = 100
+    img_size: int = 64
     frame_stride: int = 5
     max_frames_per_video: int = 900
     val_ratio: float = 0.2
