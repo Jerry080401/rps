@@ -22,6 +22,7 @@ workspaces/*/data/
 workspaces/*/data_test/
 workspaces/*/outputs/
 workspaces/*/checkpoints/
+workspaces/*/train.log
 
 # Legacy top-level artifacts
 dataset/
