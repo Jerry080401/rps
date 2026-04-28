@@ -8,7 +8,7 @@ import torch
 
 from core.training import resolve_device
 
-from config import WORKSPACE_DIR, InferConfig
+from config import DEFAULT_CLASS_NAMES, WORKSPACE_DIR, InferConfig
 from models import build_model
 
 from mediapipe.tasks.python import BaseOptions
@@ -81,8 +81,8 @@ def load_model(cfg: InferConfig) -> tuple[torch.nn.Module, list[str], int, torch
         state_dict = checkpoint["model_state_dict"]
         model_name = str(checkpoint.get("model_name", "mini_alexnet"))
         kwargs = checkpoint.get("model_kwargs", {})
-        class_names = [str(x) for x in checkpoint.get("class_names", ["scissors", "rock", "paper", "ng"])]
-        img_size = int(checkpoint.get("img_size", 100))
+        class_names = [str(x) for x in checkpoint.get("class_names", DEFAULT_CLASS_NAMES)]
+        img_size = int(checkpoint.get("img_size", 64))
     else:
         raise RuntimeError("Checkpoint must contain model_state_dict")
 
@@ -99,13 +99,27 @@ def load_model(cfg: InferConfig) -> tuple[torch.nn.Module, list[str], int, torch
     return model, class_names, img_size, device
 
 
-def run_inference(cfg: InferConfig) -> None:
+def run_inference(cfg: InferConfig, save_dir: Path | None = None, record_mp4: bool = True) -> None:
     model, class_names, img_size, device = load_model(cfg)
 
     camera = cv2.VideoCapture(cfg.camera_index)
     if not camera.isOpened():
         raise RuntimeError("Cannot open camera. Please check webcam access.")
     camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+    if save_dir is None:
+        save_dir = WORKSPACE_DIR / "outputs" / "infer_results"
+    save_dir.mkdir(parents=True, exist_ok=True)
+    frame_w = int(camera.get(cv2.CAP_PROP_FRAME_WIDTH))
+    frame_h = int(camera.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    video_writer = None
+    if record_mp4:
+        video_path = save_dir / "inference_output.mp4"
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        video_writer = cv2.VideoWriter(str(video_path), fourcc, 20.0, (frame_w, frame_h))
+
+    screenshot_count = 0
 
     hands_detector = None
     if cfg.use_hand_detector:
@@ -142,7 +156,8 @@ def run_inference(cfg: InferConfig) -> None:
         "hand detector:",
         "mediapipe (ROI crop)" if hands_detector is not None else "disabled (full-frame fallback)",
     )
-    print("Press q to quit.")
+    print("Press s to save screenshot, q to quit.")
+    print(f"Output directory: {save_dir}")
 
     try:
         while True:
@@ -293,12 +308,25 @@ def run_inference(cfg: InferConfig) -> None:
                 2,
             )
 
-            cv2.imshow("Hand Gesture Recognition (q to quit)", frame)
+            cv2.imshow("Hand Gesture Recognition (s: screenshot, q: quit)", frame)
+            if video_writer is not None:
+                video_writer.write(frame)
             frame_idx += 1
 
-            if cv2.waitKey(1) & 0xFF == ord("q"):
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord("q"):
                 break
+            elif key == ord("s"):
+                screenshot_count += 1
+                img_path = save_dir / f"test_{screenshot_count}.jpg"
+                cv2.imwrite(str(img_path), frame)
+                print(f"Screenshot saved: {img_path}")
     finally:
+        if video_writer is not None:
+            video_writer.release()
+            print(f"Video saved: {save_dir / 'inference_output.mp4'}")
+        if screenshot_count > 0:
+            print(f"Saved {screenshot_count} screenshot(s) to {save_dir}")
         if hands_detector is not None:
             hands_detector.close()
         camera.release()
@@ -323,6 +351,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--switch-confirm-steps", type=int, default=2)
     p.add_argument("--no-hand-reset-frames", type=int, default=6)
     p.add_argument("--disable-hand-detector", action="store_true")
+    p.add_argument("--save-dir", type=str, default=None, help="Directory for screenshots and video")
+    p.add_argument("--no-record", action="store_true", help="Disable mp4 video recording")
     return p.parse_args()
 
 
@@ -347,7 +377,8 @@ def main() -> None:
     cfg.no_hand_reset_frames = args.no_hand_reset_frames
     cfg.use_hand_detector = not args.disable_hand_detector
 
-    run_inference(cfg)
+    save_dir = Path(args.save_dir) if args.save_dir else None
+    run_inference(cfg, save_dir=save_dir, record_mp4=not args.no_record)
 
 
 if __name__ == "__main__":

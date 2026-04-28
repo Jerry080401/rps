@@ -1,9 +1,11 @@
 import argparse
+import math
 from pathlib import Path
 
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, TensorDataset
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, Dataset, TensorDataset
 
 from core import EpochMetric, parse_csv_list, set_seed, resolve_device, train_epoch, eval_epoch
 from core.metrics import (
@@ -19,6 +21,40 @@ from core.training import open_file
 from config import WORKSPACE_DIR, TrainConfig
 from data import load_video_dataset, split_indices
 from models import available_models, build_model
+
+
+class AugmentedDataset(Dataset):
+    """Dataset with random data augmentation (brightness, contrast, noise, rotation)."""
+
+    def __init__(self, x: torch.Tensor, y: torch.Tensor) -> None:
+        self.x = x
+        self.y = y
+
+    def __len__(self) -> int:
+        return len(self.x)
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        img = self.x[idx].clone()
+        # Random brightness (±30%)
+        if torch.rand(1).item() > 0.5:
+            img = (img * (0.7 + torch.rand(1).item() * 0.6)).clamp(0.0, 1.0)
+        # Random contrast (±30%)
+        if torch.rand(1).item() > 0.5:
+            mean = img.mean()
+            img = ((img - mean) * (0.7 + torch.rand(1).item() * 0.6) + mean).clamp(0.0, 1.0)
+        # Gaussian noise
+        if torch.rand(1).item() > 0.5:
+            img = (img + torch.randn_like(img) * 0.03).clamp(0.0, 1.0)
+        # Random rotation (±15°)
+        if torch.rand(1).item() > 0.5:
+            angle = (torch.rand(1).item() - 0.5) * 30 * math.pi / 180
+            cos_a, sin_a = math.cos(angle), math.sin(angle)
+            theta = torch.tensor([[cos_a, -sin_a, 0], [sin_a, cos_a, 0]], dtype=img.dtype)
+            grid = F.affine_grid(theta.unsqueeze(0), img.unsqueeze(0).size(), align_corners=False)
+            img = F.grid_sample(
+                img.unsqueeze(0), grid, align_corners=False, padding_mode="reflection",
+            )[0]
+        return img, self.y[idx]
 
 
 def parse_args() -> argparse.Namespace:
@@ -119,7 +155,7 @@ def main() -> None:
     y_val = torch.tensor(y[val_idx], dtype=torch.long)
 
     train_loader = DataLoader(
-        TensorDataset(x_train, y_train), batch_size=cfg.batch_size, shuffle=True,
+        AugmentedDataset(x_train, y_train), batch_size=cfg.batch_size, shuffle=True,
     )
     val_loader = DataLoader(
         TensorDataset(x_val, y_val), batch_size=cfg.batch_size, shuffle=False,
@@ -192,8 +228,8 @@ def main() -> None:
     print(f"Best validation accuracy: {best_val_acc * 100:.2f}%")
     print(f"Confusion matrix accuracy: {cm_acc * 100:.2f}%")
 
-    if best_val_acc < 0.70:
-        print("WARNING: best validation accuracy < 70%. Consider collecting more data.")
+    if best_val_acc < 0.90:
+        print("WARNING: best validation accuracy < 90%. Consider collecting more data or tuning the model.")
 
     if not args.no_open:
         open_file(curve_path)
